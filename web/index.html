@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#24262b">
+  <title>N64 in the browser</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <main id="home">
+    <h1>Play an N64 ROM</h1>
+
+    <label id="drop" class="drop">
+      <input id="file" type="file" accept=".z64,.n64,.v64,.rom,.bin,.zip">
+      <span class="button primary">Choose a ROM</span>
+      <span class="hint">or drop one here: .z64, .n64, .v64 or .zip</span>
+      <span class="hint">The ROM opens in this browser and is never sent to the server.</span>
+    </label>
+
+    <section id="ready" class="card" hidden>
+      <h2 id="ready-title"></h2>
+      <p id="ready-save"></p>
+      <div id="ready-actions" class="row"></div>
+      <input id="save-file" type="file" accept=".srm" hidden>
+    </section>
+    <p id="problem" class="problem" role="alert" hidden></p>
+
+    <section>
+      <h2>Your saves</h2>
+      <ul id="saves" class="list"></ul>
+      <p id="no-saves" class="hint" hidden>None yet. Games you play show up here, and carry on where you saved when you open the same ROM again.</p>
+    </section>
+
+    <section>
+      <h2>Save code</h2>
+      <p>To carry on with your saves in another browser, enter this code there. Anyone with the code can open and change your saves. Keep a copy: it can't be recovered.</p>
+      <form id="code-form" class="row">
+        <input id="code" aria-label="Save code" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="100">
+        <button>Use this code</button>
+      </form>
+      <p id="code-note" class="hint" role="status"></p>
+    </section>
+
+    <section>
+      <h2>Controls</h2>
+      <p>A gamepad works as soon as you press a button on it, and phones get on-screen buttons. On a keyboard:</p>
+      <dl class="keys">
+        <div><dt>Stick</dt><dd><kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd></dd></div>
+        <div><dt>A</dt><dd><kbd>X</kbd></dd></div>
+        <div><dt>B</dt><dd><kbd>C</kbd></dd></div>
+        <div><dt>Z</dt><dd><kbd>Z</kbd></dd></div>
+        <div><dt>Start</dt><dd><kbd>Enter</kbd></dd></div>
+        <div><dt>L and R</dt><dd><kbd>A</kbd> <kbd>S</kbd></dd></div>
+        <div><dt>C buttons</dt><dd><kbd>I</kbd> <kbd>K</kbd> <kbd>J</kbd> <kbd>L</kbd></dd></div>
+        <div><dt>D-pad</dt><dd><kbd>T</kbd> <kbd>G</kbd> <kbd>F</kbd> <kbd>H</kbd></dd></div>
+        <div><dt>Save state 1</dt><dd><kbd>1</kbd></dd></div>
+        <div><dt>Load state 1</dt><dd><kbd>2</kbd></dd></div>
+      </dl>
+      <p class="hint">Change any of these from the gamepad icon under the game.</p>
+    </section>
+
+    <footer class="hint">Runs on <a href="https://github.com/EmulatorJS/EmulatorJS">EmulatorJS</a> and <a href="https://github.com/EmulatorJS/mupen64plus-libretro-nx">Mupen64Plus-Next</a>. Use ROMs of games you own.</footer>
+  </main>
+
+  <div id="play" hidden>
+    <header>
+      <strong id="play-title"></strong>
+      <span id="status" role="status"></span>
+      <button id="open-saves">Saves</button>
+      <button id="exit">Exit</button>
+    </header>
+    <div id="stage"><div id="game"></div></div>
+  </div>
+
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <h2 id="dialog-title">Saves</h2>
+    <div id="conflict" class="problem" hidden>
+      <p>This game was also saved in another browser since you started. New saves here aren't reaching the server until you pick one.</p>
+      <div class="row">
+        <button id="keep-mine">Keep this browser's</button>
+        <button id="keep-theirs">Switch to the other one</button>
+      </div>
+    </div>
+    <h3>The game's own save</h3>
+    <p class="hint">When you save inside the game, it's copied to the server within a few seconds. To use a downloaded save, pick it before you press Play.</p>
+    <div class="row">
+      <button id="save-download">Download</button>
+    </div>
+    <h3>Save states</h3>
+    <p class="hint">A snapshot of the exact moment, for any game at any point.</p>
+    <ul id="slots" class="list"></ul>
+    <p id="dialog-note" role="status"></p>
+    <form method="dialog"><button class="primary">Back to the game</button></form>
+  </dialog>
+</body>
+</html>

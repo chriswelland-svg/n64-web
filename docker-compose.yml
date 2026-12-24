@@ -1,0 +1,20 @@
+services:
+  n64:
+    build: .
+    image: n64-web:latest
+    pull_policy: build
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8064}:8080"
+    environment:
+      # Saves stop being accepted once they take up this much space.
+      MAX_STORAGE_MB: "${MAX_STORAGE_MB:-1024}"
+    volumes:
+      - n64-saves:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  n64-saves:

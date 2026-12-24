@@ -1,0 +1,5 @@
+*
+!server
+!web
+server/*_test.go
+web/*.test.mjs
