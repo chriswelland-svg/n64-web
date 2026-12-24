@@ -17,9 +17,6 @@ only hands out the page and keeps save files. It's one 7 MB container with no da
    - Repository URL: `https://github.com/chriswelland-svg/n64-web`
    - Repository reference: `refs/heads/main`
    - Compose path: `docker-compose.yml`
-   - While this repository is private, turn on **Authentication**: your GitHub username, and as the
-     password a [fine-grained token](https://github.com/settings/personal-access-tokens/new) for this
-     repository only, with **Contents: Read-only**.
 3. Optional, under **Environment variables**:
 
    | Name | Default | |
