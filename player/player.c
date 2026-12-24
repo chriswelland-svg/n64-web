@@ -197,20 +197,60 @@ static bool open_device(EGLDeviceEXT device) {
   return false;
 }
 
-static void open_graphics(void) {
+struct card {
+  EGLDeviceEXT device;
+  const char *maker; // amd, nvidia, intel, software or unknown
+  char node[64];     // such as /dev/dri/card1
+  int rank;          // lowest is tried first
+};
+
+static void describe_card(struct card *card, const char *wanted) {
+  PFNEGLQUERYDEVICESTRINGEXTPROC describe = (void *)eglGetProcAddress("eglQueryDeviceStringEXT");
+  const char *about = describe(card->device, EGL_EXTENSIONS);
+  if (!about) about = "";
+  const char *node = strstr(about, "EGL_EXT_device_drm") ? describe(card->device, EGL_DRM_DEVICE_FILE_EXT) : NULL;
+  snprintf(card->node, sizeof card->node, "%s", node ? node : "");
+  card->maker = "unknown";
+  if (strstr(about, "EGL_MESA_device_software")) {
+    card->maker = "software";
+  } else if (strstr(about, "EGL_NV_device_cuda")) {
+    card->maker = "nvidia";
+  } else if (node && strrchr(node, '/')) {
+    char path[128];
+    unsigned id = 0;
+    snprintf(path, sizeof path, "/sys/class/drm/%s/device/vendor", strrchr(node, '/') + 1);
+    FILE *file = fopen(path, "r");
+    if (file) {
+      if (fscanf(file, "%x", &id) != 1) id = 0;
+      fclose(file);
+    }
+    card->maker = id == 0x1002 ? "amd" : id == 0x10de ? "nvidia" : id == 0x8086 ? "intel" : "unknown";
+  }
+  // Intel graphics are usually the ones built into the processor, so a separate card goes first.
+  bool software = !strcmp(card->maker, "software"), intel = !strcmp(card->maker, "intel");
+  card->rank = software ? 3 : intel ? 2 : !strcmp(card->maker, "unknown") ? 1 : 0;
+  if (!strcmp(wanted, card->maker) || (*card->node && !strcmp(wanted, card->node)) || (software && !strcmp(wanted, "off"))) card->rank = -1;
+}
+
+static void open_graphics(bool explain) {
   PFNEGLQUERYDEVICESEXTPROC query = (void *)eglGetProcAddress("eglQueryDevicesEXT");
   PFNEGLQUERYDEVICESTRINGEXTPROC describe = (void *)eglGetProcAddress("eglQueryDeviceStringEXT");
   EGLDeviceEXT devices[16];
   EGLint count = 0;
   if (!query || !describe || !query(16, devices, &count)) fail("No graphics driver is available.");
-  const char *setting = getenv("GPU");
+  const char *wanted = getenv("GPU") ? getenv("GPU") : "";
+  struct card cards[16];
+  for (int i = 0; i < count; i++) {
+    cards[i].device = devices[i];
+    describe_card(&cards[i], wanted);
+  }
   bool opened = false;
-  // Real graphics cards first, then drawing on the processor.
-  for (int software = setting && !strcmp(setting, "off"); software < 2 && !opened; software++) {
-    for (int i = 0; i < count && !opened; i++) {
-      const char *about = describe(devices[i], EGL_EXTENSIONS);
-      bool is_software = about && strstr(about, "EGL_MESA_device_software");
-      if (is_software == software) opened = open_device(devices[i]);
+  for (int rank = -1; rank <= 3; rank++) {
+    for (int i = 0; i < count; i++) {
+      if (cards[i].rank != rank) continue;
+      const char *result = "not needed";
+      if (!opened) result = (opened = open_device(cards[i].device)) ? "using this one" : "couldn't be opened";
+      if (explain) fprintf(stderr, "graphics: %s %s: %s\n", cards[i].maker, cards[i].node, result);
     }
   }
   if (!opened) fail("The graphics card couldn't be opened, and neither could the software fallback.");
@@ -511,7 +551,7 @@ int main(int argc, char **argv) {
   if (probe) { // say what games would be drawn on
     width = height = 64;
     hw.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
-    open_graphics();
+    open_graphics(true);
     send_parts('I', renderer, strlen(renderer), "", 0);
     return 0;
   }
@@ -554,7 +594,7 @@ int main(int argc, char **argv) {
   save_seen = malloc(save_size);
   memcpy(save_seen, save_memory, save_size);
 
-  open_graphics();
+  open_graphics(false);
   struct retro_system_av_info av = {0};
   core_retro_get_system_av_info(&av);
   if (av.geometry.max_width != width || av.geometry.max_height != height) fail("%ux%u isn't a picture size the emulator has.", width, height);

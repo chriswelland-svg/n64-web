@@ -14,6 +14,7 @@ services:
     environment:
       STREAM_PORT: "${STREAM_PORT:-8065}"
       PUBLIC_IP: "${PUBLIC_IP:-}"
+      GPU: "${GPU:-}"
       RESOLUTION: "${RESOLUTION:-}"
       VIDEO_KBPS: "${VIDEO_KBPS:-8000}"
       MAX_GAMES: "${MAX_GAMES:-4}"

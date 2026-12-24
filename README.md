@@ -42,6 +42,9 @@ The bottom of the page says what games are drawn on. If it names the processor i
 - **Intel and AMD:** `/dev/dri` has to exist on the server. In a virtual machine, the card has to be
   passed through to it first.
 
+With more than one card, a separate card is used before Intel graphics built into the processor. To
+choose yourself, set `GPU` (below). The container's log lists every card it found when it started.
+
 The card draws the games. Compressing the video is done on the processor.
 
 ### Settings
@@ -53,6 +56,7 @@ All optional, under **Environment variables** in Portainer:
 | `PORT` | `8064` | Port the page is on |
 | `STREAM_PORT` | `8065` | Port for the video, UDP and TCP |
 | `PUBLIC_IP` | | The server's address as players' devices see it. Only needed if the page loads but the video doesn't |
+| `GPU` | | Which card to use: `amd`, `nvidia`, `intel`, a device such as `/dev/dri/card1`, or `off` for the processor |
 | `RESOLUTION` | `960x720` | `320x240`, `640x480`, `960x720`, `1280x960` or `1440x1080`. Without a graphics card it's `640x480` |
 | `VIDEO_KBPS` | `8000` | Most video data per player, in kilobits a second. It goes lower by itself on a bad connection |
 | `MAX_GAMES` | `4` | Games running at once, paused ones included |
