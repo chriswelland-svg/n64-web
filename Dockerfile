@@ -1,36 +1,48 @@
 # syntax=docker/dockerfile:1
-FROM golang:1.27-alpine AS build
 
-# The emulator comes from npm, pinned by checksum, and only the parts the N64 needs are kept.
-# When changing the version, also change the folder name in web/app.js. Save states made with one
-# version may not load in another; the games' own saves always do.
-ADD --checksum=sha256:8033a18a3398cae5efd7a4c12a633b10672435977290959633d671365b589639 https://registry.npmjs.org/@emulatorjs/emulatorjs/-/emulatorjs-4.2.3.tgz /tmp/emulator.tgz
-ADD --checksum=sha256:2b8952aabbe32dc620cbde31b4456a16d7ff96116f471283699dc9ae09724417 https://registry.npmjs.org/@emulatorjs/core-mupen64plus_next/-/core-mupen64plus_next-4.2.3.tgz /tmp/core.tgz
-RUN set -e; mkdir /tmp/emulator /tmp/core; \
-    tar xzf /tmp/emulator.tgz -C /tmp/emulator --strip-components=1; \
-    tar xzf /tmp/core.tgz -C /tmp/core --strip-components=1; \
-    out=/out/web/emulator/4.2.3; mkdir -p $out/cores/reports $out/compression /out/data; \
-    cd /tmp/emulator/data; \
-    for f in emulator nipplejs shaders storage gamepad GameManager socket.io.min compression; do \
-      cat src/$f.js; echo ';'; \
-    done > $out/emulator.js; \
-    cp emulator.css $out/; cp compression/extract7z.js $out/compression/; cp ../LICENSE $out/; \
-    cp /tmp/core/mupen64plus_next-wasm.data /tmp/core/mupen64plus_next-legacy-wasm.data $out/cores/; \
-    cp /tmp/core/reports/mupen64plus_next.json $out/cores/reports/; \
-    gzip -9 -k $out/emulator.js $out/emulator.css $out/compression/extract7z.js
+FROM ubuntu:24.04 AS tools
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates g++ gcc git make nasm pkg-config \
+      libegl-dev libgl-dev libopus-dev libspeexdsp-dev libvpx-dev libyuv-dev && \
+    rm -rf /var/lib/apt/lists/*
 
+# The emulator core, pinned to one commit. Save states made with one version may not load in another;
+# the games' own saves always do.
+FROM tools AS core
+WORKDIR /core
+RUN git init -q . && \
+    git fetch -q --depth 1 https://github.com/libretro/mupen64plus-libretro-nx 8623e490a8773fcb6c10f424cebbdb0ac44e88ea && \
+    git checkout -q FETCH_HEAD && \
+    make -j"$(nproc)" platform=unix ARCH=x86_64 >/tmp/build.log 2>&1 || { tail -30 /tmp/build.log; exit 1; }; \
+    strip mupen64plus_next_libretro.so
+
+FROM tools AS player
+COPY --from=core /core/libretro-common/include/libretro.h /src/
+COPY player/player.c /src/
+RUN gcc -O2 -Wall -Wextra -I/src /src/player.c -o /player \
+      $(pkg-config --cflags --libs vpx opus speexdsp egl gl) -lyuv -ldl -lm -lpthread
+
+FROM golang:1.27-alpine AS server
 WORKDIR /src
+COPY server/go.mod server/go.sum ./
+RUN go mod download
 COPY server/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/n64web .
-COPY web/ /out/web/
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /n64web .
 
-FROM scratch
-COPY --from=build /out/n64web /n64web
-COPY --from=build /out/web /web
-# A new volume mounted here takes on this folder's owner, so saves work without running as root.
-COPY --from=build --chown=1000:1000 /out/data /data
-USER 1000:1000
+FROM ubuntu:24.04
+# Mesa draws on Intel and AMD cards, and on the processor when there's no card. NVIDIA's container
+# toolkit adds its own driver when the container starts.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri libopus0 libspeexdsp1 libvpx9 libyuv0 && \
+    rm -rf /var/lib/apt/lists/* && mkdir -p /data && chown 1000:1000 /data
+COPY --from=core /core/mupen64plus_next_libretro.so /core/LICENSE /app/
+COPY --from=player /player /app/player
+COPY --from=server /n64web /app/n64web
+COPY web/ /app/web/
 VOLUME /data
-EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=5s CMD ["/n64web", "healthcheck"]
-ENTRYPOINT ["/n64web"]
+EXPOSE 8080 8065/tcp 8065/udp
+# Closing games writes their last save, so give it time.
+STOPSIGNAL SIGTERM
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/app/n64web", "healthcheck"]
+# Starts as root only to find the graphics card's group, then becomes user 1000. See becomeUser.
+ENTRYPOINT ["/app/n64web"]

@@ -1,13 +1,8 @@
-import { openRom, RomError } from "./rom.js";
-import {
-  saveCode, setSaveCode, listSaves, fetchSave, storeSave, deleteSave,
-  getUnsent, clearUnsent, sameBytes, GameSaveSync,
-} from "./saves.js";
+import { call, saveCode, setSaveCode, uploadROM } from "./api.js";
+import { bind, binding, CONTROLS, describe, Input, nextInput, resetControls } from "./input.js";
+import { Stream } from "./stream.js";
 
-const EMULATOR = "emulator/4.2.3/";
-const CHECK_EVERY = 5000; // how often to look for a new in-game save, in ms
 const SLOTS = [1, 2, 3, 4];
-const SAVE_SIZE = 296960; // the core keeps every kind of cartridge save and four Controller Paks in one file
 
 const $ = (id) => document.getElementById(id);
 const when = (date) => new Date(date).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -19,42 +14,81 @@ function element(tag, props = {}, ...children) {
   return e;
 }
 
+function row(title, about, ...buttons) {
+  return element("li", {}, element("div", {}, element("strong", { textContent: title }), element("span", { className: "hint", textContent: about })), ...buttons);
+}
+
+function button(textContent, label, onclick, className = "") {
+  return element("button", { textContent, ariaLabel: `${textContent}: ${label}`, className, onclick });
+}
+
 // ---- Front page --------------------------------------------------------------------------------
 
-async function showSaves() {
-  const list = $("saves");
-  let saves;
+/** Runs something from a list button, then shows the lists again. */
+const thenRefresh = (work) => async () => {
+  problem("");
   try {
-    saves = await listSaves();
+    await work();
   } catch (e) {
-    list.replaceChildren(element("li", { className: "problem", textContent: e.message }));
+    problem(e.message);
+  }
+  refresh();
+};
+
+async function refresh() {
+  let home;
+  try {
+    home = await (await call("GET", "home")).json();
+  } catch (e) {
+    problem(e.message);
     return;
   }
-  const games = Map.groupBy ? Map.groupBy(saves, (s) => s.game) : new Map();
-  if (!Map.groupBy) for (const s of saves) games.set(s.game, [...(games.get(s.game) ?? []), s]);
-  const rows = [...games].map(([game, kinds]) => {
-    const latest = kinds.reduce((a, b) => (a.updated > b.updated ? a : b));
-    const states = kinds.filter((k) => k.kind !== "game").length;
-    const total = kinds.reduce((n, k) => n + k.size, 0);
-    const about = [when(latest.updated), states && `${states} save state${states > 1 ? "s" : ""}`, size(total)];
-    const title = latest.title || "Untitled game";
-    const remove = element("button", { textContent: "Delete", ariaLabel: `Delete saves for ${title}` });
-    remove.onclick = async () => {
-      if (!confirm(`Delete every save for ${title}? This can't be undone.`)) return;
-      try {
-        await deleteSave(game);
-        await clearUnsent(game);
-      } catch (e) {
-        alert(e.message);
-      }
-      showSaves();
-    };
-    const text = element("div", {}, element("strong", { textContent: title }),
-      element("span", { className: "hint", textContent: about.filter(Boolean).join(" · ") }));
-    return { updated: latest.updated, row: element("li", {}, text, remove) };
+  $("renderer").textContent = home.software
+    ? "This server is drawing games on its processor. If it has a graphics card, see “Use the graphics card” in the README."
+    : `Games are drawn on this server's ${home.renderer}.`;
+
+  $("running").hidden = !home.running.length;
+  $("running-list").replaceChildren(...home.running.map((g) =>
+    row(g.title, "Paused where you left it",
+      button("Continue", g.title, () => play(g.game, g.title), "primary"),
+      button("Close", g.title, thenRefresh(() => call("POST", `play/${g.game}/exit`))))));
+
+  $("no-roms").hidden = home.roms.length > 0;
+  $("roms").replaceChildren(...home.roms.map((rom) =>
+    row(rom.title, size(rom.size),
+      button("Play", rom.title, () => play(rom.game, rom.title), "primary"),
+      button("Delete", `the ROM of ${rom.title}`, () => {
+        if (confirm(`Delete ${rom.title} from the server, for everyone? Saves are kept.`)) thenRefresh(() => call("DELETE", `roms/${rom.game}`))();
+      }))));
+
+  const games = new Map();
+  for (const s of home.saves) games.set(s.game, [...(games.get(s.game) ?? []), s]);
+  const rows = [...games].map(([game, saves]) => {
+    const title = saves[0].title || "Untitled game";
+    const updated = saves.map((s) => s.updated).sort().at(-1);
+    const states = saves.filter((s) => s.kind !== "game").length;
+    const about = [when(updated), states && `${states} save state${states > 1 ? "s" : ""}`].filter(Boolean).join(" · ");
+    return { updated, item: row(title, about,
+      button("Download", `save of ${title}`, thenRefresh(async () => {
+        const url = URL.createObjectURL(await (await call("GET", `saves/${game}`)).blob());
+        element("a", { href: url, download: title + ".srm" }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      })),
+      button("Replace", `save of ${title} with a file`, () => {
+        $("save-file").onchange = (e) => {
+          const file = e.target.files[0];
+          e.target.value = "";
+          if (file && confirm(`Replace the save of ${title} with ${file.name}?`))
+            thenRefresh(() => call("PUT", `saves/${game}`, file, { "X-Game-Title": encodeURIComponent(title) }))();
+        };
+        $("save-file").click();
+      }),
+      button("Delete", `saves of ${title}`, () => {
+        if (confirm(`Delete every save of ${title}? This can't be undone.`)) thenRefresh(() => call("DELETE", `saves/${game}`))();
+      })) };
   });
   rows.sort((a, b) => (a.updated < b.updated ? 1 : -1));
-  list.replaceChildren(...rows.map((r) => r.row));
+  $("saves").replaceChildren(...rows.map((r) => r.item));
   $("no-saves").hidden = rows.length > 0;
 }
 
@@ -63,88 +97,41 @@ function problem(text) {
   $("problem").hidden = !text;
 }
 
-let choosing = 0;
-async function choose(file) {
-  if (!file) return;
-  const turn = ++choosing;
+// ---- Adding a ROM ------------------------------------------------------------------------------
+
+let chosen, upload;
+
+function choose(file) {
+  if (!file || upload) return;
   problem("");
-  $("ready").hidden = false;
-  $("ready-title").textContent = file.name;
-  $("ready-save").textContent = "Opening…";
-  $("ready-actions").replaceChildren();
-  let rom;
-  try {
-    rom = await openRom(file);
-  } catch (e) {
-    if (turn !== choosing) return;
-    $("ready").hidden = true;
-    problem(e instanceof RomError ? e.message : "That file couldn't be read.");
-    if (!(e instanceof RomError)) console.error(e);
-    return;
-  }
-  if (turn === choosing) await prepare(rom, turn);
+  chosen = file;
+  $("chosen").hidden = false;
+  $("chosen-name").textContent = file.name;
+  $("chosen-actions").hidden = false;
+  $("uploading").hidden = true;
+  $("keep").focus();
 }
 
-/** Works out which save to start from, then offers to play. */
-async function prepare(rom, turn) {
-  $("ready-title").textContent = rom.title;
-  $("ready-save").textContent = "Looking for your save…";
-  $("ready-actions").replaceChildren();
-  let remote = null;
-  let failure = "";
+async function send(keep) {
+  if (upload) return;
+  $("chosen-actions").hidden = true;
+  $("uploading").hidden = false;
+  const progress = (done) => {
+    $("progress").value = done;
+    $("progress-text").textContent = done < 1 ? `Uploading… ${Math.floor(done * 100)}%` : "Checking the ROM…";
+  };
+  progress(0);
+  upload = uploadROM(chosen, keep, progress);
+  let rom;
   try {
-    remote = await fetchSave(rom.id, "game");
+    rom = await upload.done;
   } catch (e) {
-    failure = e.message;
+    problem(e.message);
   }
-  const unsent = await getUnsent(rom.id);
-  if (turn !== choosing) return;
-
-  // Must run inside the click: browsers only allow sound after one.
-  const button = (textContent, start, primary = true) =>
-    element("button", { textContent, className: primary ? "primary" : "", onclick: () => play(rom, start) });
-  const fromServer = { bytes: remote?.bytes, version: remote?.version ?? "" };
-  const fromHere = unsent && { bytes: remote?.bytes, version: unsent.version, newer: unsent.bytes };
-  const offer = (text, ...buttons) => {
-    $("ready-save").textContent = text;
-    $("ready-actions").replaceChildren(...buttons);
-    if (!failure) $("ready-actions").append(element("button", { textContent: "Use a save file…", onclick: () => $("save-file").click() }));
-    buttons[0].focus();
-  };
-
-  // Only before the game starts: swapping it later needs a reset, which can crash the game.
-  $("save-file").onchange = async (e) => {
-    const file = e.target.files[0];
-    e.target.value = "";
-    if (!file || turn !== choosing) return;
-    if (file.size !== SAVE_SIZE) {
-      problem(`That isn't a save downloaded from here: those are ${SAVE_SIZE} bytes, and this is ${file.size}.`);
-      return;
-    }
-    problem("");
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const replaces = remote || unsent ? " It replaces the save you have now." : "";
-    offer(`Starts from ${file.name}.${replaces}`, button("Play", { ...fromServer, newer: bytes }));
-  };
-
-  if (failure) {
-    const again = element("button", { textContent: "Try again", className: "primary", onclick: () => prepare(rom, turn) });
-    // Without knowing the server's version, saving would either fail or ask about a conflict: both are safe.
-    const local = unsent ? { ...fromHere, bytes: undefined } : { version: "" };
-    offer(`${failure} You can play anyway, but ${unsent ? "you'd start from the last save in this browser" : "you'd start without your save"}.`,
-      again, button("Play anyway", local, false));
-  } else if (unsent && !sameBytes(unsent.bytes, remote?.bytes)) {
-    if (unsent.version === fromServer.version || !remote) {
-      offer(`Carries on from your save of ${when(unsent.time)}.`, button("Play", { ...fromHere, version: fromServer.version }));
-    } else {
-      const mine = button(`Use this browser's (${when(unsent.time)})`, { ...fromHere, version: "*" });
-      const theirs = button(`Use the server's (${when(remote.updated)})`, fromServer);
-      offer("There are two different saves. The one in this browser never reached the server, and the game was saved somewhere else too. The one you don't pick is replaced.", mine, theirs);
-    }
-  } else {
-    if (unsent) clearUnsent(rom.id);
-    offer(remote ? `Carries on from your save of ${when(remote.updated)}.` : "No save yet, so it starts from the beginning.", button("Play", fromServer));
-  }
+  upload = undefined;
+  $("chosen").hidden = true;
+  if (rom && !keep) play(rom.game, rom.title);
+  else refresh();
 }
 
 $("file").onchange = (e) => {
@@ -158,6 +145,11 @@ for (const type of ["dragover", "dragleave", "drop"]) {
     if (type === "drop") choose(e.dataTransfer.files[0]);
   });
 }
+$("keep").onclick = () => send(true);
+$("once").onclick = () => send(false);
+$("cancel").onclick = () => upload?.cancel();
+
+// ---- Save code and controls --------------------------------------------------------------------
 
 $("code").value = saveCode();
 $("code").onfocus = (e) => e.target.select();
@@ -165,257 +157,230 @@ $("code-form").onsubmit = (e) => {
   e.preventDefault();
   try {
     setSaveCode($("code").value);
+    $("code").value = saveCode();
+    $("code-note").textContent = "Now using this code.";
+    refresh();
   } catch (error) {
     $("code-note").textContent = error.message;
-    return;
   }
-  $("code").value = saveCode();
-  $("code-note").textContent = "Now using this code.";
-  choosing++; // a game that's ready to play was looked up under the old code
-  $("ready").hidden = true;
-  showSaves();
 };
-showSaves();
+
+let listening;
+function showControls() {
+  $("controls").replaceChildren(...Object.entries(CONTROLS).map(([name, control]) => {
+    const change = (kind, what) => {
+      const b = element("button", { textContent: describe(kind, binding(name, kind)), title: what, ariaLabel: `${control.label}, ${what}: ${describe(kind, binding(name, kind))}` });
+      b.onclick = async () => {
+        listening?.abort();
+        const mine = (listening = new AbortController());
+        b.textContent = "Press…";
+        b.classList.add("waiting");
+        $("controls-note").textContent = `Press a key or gamepad button for ${control.label}, or Escape to leave it.`;
+        const input = await nextInput(mine.signal);
+        if (input) bind(name, input.kind, input.value);
+        if (listening === mine) {
+          $("controls-note").textContent = "";
+          showControls();
+        }
+      };
+      return b;
+    };
+    return element("div", {}, element("span", { textContent: control.label }), change("key", "keyboard"), change("pad", "gamepad"));
+  }));
+}
+$("controls-reset").onclick = () => {
+  listening?.abort();
+  resetControls();
+  showControls();
+};
 
 // ---- Playing -----------------------------------------------------------------------------------
 
-// Defaults only. What the player changes in the emulator's control settings wins.
-const KEYS = {
-  0: ["x", "BUTTON_2"], 1: ["c", "BUTTON_4"], 3: ["enter", "START"],
-  4: ["t", "DPAD_UP"], 5: ["g", "DPAD_DOWN"], 6: ["f", "DPAD_LEFT"], 7: ["h", "DPAD_RIGHT"],
-  10: ["a", "LEFT_TOP_SHOULDER"], 11: ["s", "RIGHT_TOP_SHOULDER"], 12: ["z", "LEFT_BOTTOM_SHOULDER"],
-  16: ["right arrow", "LEFT_STICK_X:+1"], 17: ["left arrow", "LEFT_STICK_X:-1"],
-  18: ["down arrow", "LEFT_STICK_Y:+1"], 19: ["up arrow", "LEFT_STICK_Y:-1"],
-  20: ["l", "RIGHT_STICK_X:+1"], 21: ["j", "RIGHT_STICK_X:-1"],
-  22: ["k", "RIGHT_STICK_Y:+1"], 23: ["i", "RIGHT_STICK_Y:-1"],
-  24: ["1"], 25: ["2"],
-};
+let playing; // { game, stream, input, lock }
 
-function controls() {
-  const player = {};
-  for (let i = 0; i < 30; i++) {
-    const [value = "", value2 = ""] = KEYS[i] ?? [];
-    player[i] = { value, value2 };
-  }
-  const pads = structuredClone(player);
-  for (const key in pads) pads[key].value = ""; // players 2 to 4 have gamepads only
-  return { 0: player, 1: pads, 2: structuredClone(pads), 3: structuredClone(pads) };
+function notice(text, ...buttons) {
+  $("notice").replaceChildren(...(text ? [text] : []), ...(buttons.length ? [element("br"), ...buttons] : []));
 }
 
-function loadTag(tag, props) {
-  return new Promise((resolve, reject) => {
-    const e = element(tag, props);
-    e.onload = resolve;
-    e.onerror = () => reject(new Error("The emulator didn't load. Check the connection and reload the page."));
-    document.head.append(e);
-  });
-}
-
-let game; // { rom, sync, emulator } once a ROM is running
-let leaving = false;
-
-function setStatus(state, detail = "") {
-  const text = { saving: "Saving…", saved: "Saved", failed: "Not saved to the server yet", conflict: "Two different saves" };
-  $("status").className = state;
-  $("status").textContent = text[state];
-  $("status").title = detail;
-  $("conflict").hidden = state !== "conflict";
-  if (state === "conflict" && !$("dialog").open) openDialog();
-}
-
-async function play(rom, start) {
-  choosing++;
+function play(game, title) {
+  if (playing) return;
+  listening?.abort();
   $("home").hidden = true;
   $("play").hidden = false;
-  $("play-title").textContent = document.title = rom.title;
-  const sync = new GameSaveSync({ game: rom.id, title: rom.title, bytes: start.bytes, version: start.version, onStatus: setStatus });
-  const save = start.newer ?? start.bytes;
-  try {
-    await Promise.all([
-      loadTag("link", { rel: "stylesheet", href: EMULATOR + "emulator.css" }),
-      loadTag("script", { src: EMULATOR + "emulator.js" }),
-    ]);
-  } catch (e) {
-    $("game").replaceChildren(element("p", { className: "problem", textContent: e.message }));
-    return;
-  }
-
-  const emulator = new window.EmulatorJS("#game", {
-    dataPath: new URL(EMULATOR, location.href).pathname,
-    system: "mupen64plus_next",
-    controlScheme: "n64",
-    gameUrl: new File([rom.bytes], rom.id + ".z64"),
-    gameName: rom.id,
-    startOnLoad: true,
-    disableDatabases: true, // never keeps the ROM in this browser either
-    defaultControllers: controls(),
-    color: "#2f66dd",
-    backgroundColor: "#000",
-    buttonOpts: {
-      saveSavFiles: false, loadSavFiles: false, cacheManager: false, netplay: false, exitEmulation: false,
+  $("status").textContent = "";
+  const setTitle = (t) => ($("play-title").textContent = document.title = t);
+  setTitle(title);
+  $("audio").muted = false;
+  $("sound").textContent = "Sound off";
+  const stream = new Stream(game, $("video"), $("audio"), {
+    title: setTitle,
+    state(state, detail) {
+      const leave = element("button", { textContent: "Back to the front page", onclick: stop });
+      if (state === "connecting" && !$("notice").textContent) notice("Starting…");
+      if (state === "reconnecting") notice(`${detail} Reconnecting…`, leave);
+      if (state === "playing") notice("");
+      if (state === "silent") notice("", element("button", { textContent: "Turn on the sound", onclick: () => { $("audio").play(); notice(""); } }));
+      if (state === "over") notice(detail, leave);
+      if (state === "lost") notice(`${detail} If this keeps happening, check that the server's streaming port (8065 unless you changed it) is open. The README explains.`,
+        element("button", { textContent: "Try again", className: "primary", onclick: () => { notice(""); stream.retry(); } }), leave);
     },
-    hideSettings: ["retroarch_core", "save-state-slot", "save-state-location", "save-save-interval"],
-    shaders: window.EJS_SHADERS,
+    message({ is, detail }) {
+      if (is === "saved" || is === "unsaved") {
+        $("status").className = is;
+        $("status").textContent = is === "saved" ? "Saved" : "Not saved";
+        $("status").title = detail;
+      } else {
+        stream.stop(); // "moved" to another device, or "ended"
+        $("menu").close();
+        notice(detail, ...(is === "moved" ? [element("button", { textContent: "Play here instead", className: "primary", onclick: () => { stop(); play(game, title); } })] : []),
+          element("button", { textContent: "Back to the front page", onclick: stop }));
+      }
+    },
   });
-  window.EJS_emulator = emulator;
-  game = { rom, sync, emulator };
-
-  // The emulator keeps its own copy of the save in this browser. Ours decides, so replace it
-  // after the emulator has read its copy and before the game boots.
-  const savePath = `/data/saves/Mupen64Plus-Next/${rom.id}.srm`;
-  emulator.on("saveDatabaseLoaded", (fs) => {
-    if (fs.analyzePath(savePath).exists) fs.unlink(savePath);
-    fs.mkdirTree("/data/saves/Mupen64Plus-Next");
-    if (save) fs.writeFile(savePath, save);
-  });
-  emulator.on("start", () => {
-    const manager = emulator.gameManager;
-    // Only if a different emulator version keeps saves elsewhere. Without this the game would
-    // start blank, and that blank save would then replace the real one.
-    if (save && manager.getSaveFilePath() !== savePath) {
-      manager.writeFile(manager.getSaveFilePath(), save);
-      manager.loadSaveFiles();
-      manager.restart();
-    }
-    manager.quickSave = () => {
-      saveState(1).then(() => emulator.displayMessage("Saved state 1"), (e) => emulator.displayMessage(e.message));
-      return true;
-    };
-    manager.quickLoad = () => {
-      loadState(1).then(() => emulator.displayMessage("Loaded state 1"), (e) => emulator.displayMessage(e.message));
-    };
-    if (start.newer) sync.update(save);
-    setInterval(checkSave, CHECK_EVERY);
-  });
-  emulator.on("saveState", openDialog);
-  emulator.on("loadState", openDialog);
+  const input = new Input($("stage"), $("touch"), (pads) => stream.sendInput(pads));
+  playing = { game, stream, input };
+  showTouch(matchMedia("(pointer: coarse)").matches);
+  stream.start();
+  $("stage").focus();
+  keepAwake();
 }
 
-const readSave = () => (game?.emulator.started ? game.emulator.gameManager.getSaveFile() : null);
-
-function checkSave() {
-  if (leaving) return Promise.resolve();
-  return game.sync.update(readSave());
+function stop() {
+  if (!playing) return;
+  playing.stream.stop();
+  playing.input.stop();
+  playing.lock?.release();
+  playing = undefined;
+  if (document.fullscreenElement) document.exitFullscreen();
+  $("menu").close();
+  notice("");
+  $("play").hidden = true;
+  $("home").hidden = false;
+  document.title = "N64 in the browser";
+  refresh();
 }
 
-function checkBeforeLeaving() {
-  if (!game?.emulator.started || leaving) return;
-  game.sync.update(readSave(), true);
+async function keepAwake() {
+  // Only on HTTPS pages. Elsewhere the video playing usually has the same effect.
+  const lock = await navigator.wakeLock?.request("screen").catch(() => null);
+  if (playing && lock) playing.lock = lock;
 }
-// Registered before the emulator's own beforeunload handler, which shuts the game down.
-window.addEventListener("beforeunload", () => {
-  checkBeforeLeaving();
-  leaving = true;
+
+function showTouch(show) {
+  $("touch").hidden = !show;
+  $("touch-toggle").textContent = show ? "Hide touch buttons" : "Show touch buttons";
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (!playing) return;
+  playing.input.release();
+  if (document.hidden) playing.stream.pause(true);
+  else if (!$("menu").open) playing.stream.pause(false);
+  if (!document.hidden) keepAwake();
 });
-window.addEventListener("pagehide", checkBeforeLeaving);
-document.addEventListener("visibilitychange", () => document.hidden && checkBeforeLeaving());
+// Tells the server at once, rather than leaving it to notice.
+window.addEventListener("pagehide", () => playing?.stream.pc?.close());
+window.addEventListener("pageshow", (e) => e.persisted && playing && playing.stream.lost());
 
-/** Starting another game needs a fresh page: the emulator can only be set up once. */
-$("exit").onclick = async () => {
-  if (game?.emulator.started) {
-    $("exit").disabled = true;
-    // Don't wait for ever on a dead connection. The save is in this browser and goes up next time.
-    await Promise.race([checkSave(), new Promise((r) => setTimeout(r, 5000))]);
-  }
-  location.reload();
-};
-
-// ---- Saves dialog ------------------------------------------------------------------------------
-
-async function saveState(slot) {
-  const { rom, emulator } = game;
-  let state;
-  try {
-    state = emulator.gameManager.getState();
-  } catch {
-    throw new Error("The game can't be saved at this moment. Try again in a second.");
-  }
-  await storeSave(rom.id, "state" + slot, rom.title, state, "*");
-}
-
-async function loadState(slot) {
-  const state = await fetchSave(game.rom.id, "state" + slot);
-  if (!state) throw new Error(`There's nothing in state ${slot}.`);
-  game.emulator.gameManager.loadState(state.bytes);
-}
+// ---- Menu --------------------------------------------------------------------------------------
 
 function note(text, bad = false) {
-  $("dialog-note").textContent = text;
-  $("dialog-note").className = bad ? "problem" : "";
+  $("menu-note").textContent = text;
+  $("menu-note").className = bad ? "problem" : "";
 }
 
-let resumeAfter = false;
-function openDialog() {
-  const { emulator } = game ?? {};
-  if (!emulator?.started || $("dialog").open) return;
-  resumeAfter = !emulator.paused;
-  if (resumeAfter) emulator.togglePlaying();
+$("open-menu").onclick = async () => {
+  const { stream, input } = playing;
+  input.release();
+  stream.pause(true);
   note("");
+  $("connection").textContent = "";
   $("slots").replaceChildren();
-  $("dialog").showModal();
+  $("menu").showModal();
   showSlots();
-}
-$("open-saves").onclick = openDialog;
-$("dialog").onclose = () => {
-  if (resumeAfter && game.emulator.paused) game.emulator.togglePlaying();
-  $("game").focus();
+  $("connection").textContent = await stream.describe().catch(() => "");
 };
+$("menu").onclose = () => {
+  if (!playing) return;
+  if (!document.hidden) playing.stream.pause(false);
+  $("stage").focus();
+};
+
+const during = (action) => call("POST", `play/${playing.game}/${action}`);
 
 async function showSlots() {
   let saves;
   try {
-    saves = (await listSaves()).filter((s) => s.game === game.rom.id);
+    saves = (await (await call("GET", "home")).json()).saves.filter((s) => s.game === playing?.game);
   } catch (e) {
-    note(e.message, true);
-    return;
+    return note(e.message, true);
   }
   $("slots").replaceChildren(...SLOTS.map((slot) => {
     const saved = saves.find((s) => s.kind === "state" + slot);
-    const action = (textContent, disabled, run) => {
-      const b = element("button", { textContent, disabled, ariaLabel: `${textContent} state ${slot}` });
-      b.onclick = async () => {
+    const act = (name, doing, run) => {
+      const b = button(name, `state ${slot}`, async () => {
         for (const other of $("slots").querySelectorAll("button")) other.disabled = true;
-        note(`${textContent === "Save" ? "Saving" : "Loading"}…`);
+        note(doing);
         try {
           await run();
         } catch (e) {
           note(e.message, true);
         }
-        if ($("dialog").open) showSlots();
-      };
+        if ($("menu").open) showSlots();
+      });
       return b;
     };
-    const text = element("div", {}, element("strong", { textContent: `State ${slot}` }),
-      element("span", { className: "hint", textContent: saved ? `${when(saved.updated)} · ${size(saved.size)}` : "Empty" }));
-    return element("li", {}, text,
-      action("Save", false, async () => {
+    const load = act("Load", "Loading…", async () => {
+      await during(`load/state${slot}`);
+      $("menu").close();
+    });
+    load.disabled = !saved;
+    return row(`State ${slot}`, saved ? `${when(saved.updated)} · ${size(saved.size)}` : "Empty",
+      act("Save", "Saving…", async () => {
         if (saved && !confirm(`Replace state ${slot} from ${when(saved.updated)}?`)) return note("");
-        await saveState(slot);
+        await during(`save/state${slot}`);
         note(`Saved state ${slot}.`);
-      }),
-      action("Load", !saved, async () => {
-        await loadState(slot);
-        resumeAfter = true;
-        $("dialog").close();
-      }));
+      }), load);
   }));
 }
 
-$("save-download").onclick = () => {
-  const bytes = readSave();
-  if (!bytes) return note("This game hasn't saved anything yet.", true);
-  const url = URL.createObjectURL(new Blob([bytes]));
-  element("a", { href: url, download: game.rom.title + ".srm" }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+$("fullscreen").onclick = () => {
+  const stage = $("play");
+  $("menu").close();
+  if (document.fullscreenElement) document.exitFullscreen();
+  else if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
+  else $("video").webkitEnterFullscreen?.(); // iPhones can only do this with the video itself
+};
+$("sound").onclick = () => {
+  $("audio").muted = !$("audio").muted;
+  $("sound").textContent = $("audio").muted ? "Sound on" : "Sound off";
+};
+$("touch-toggle").onclick = () => {
+  showTouch($("touch").hidden);
+  $("menu").close();
+};
+$("restart").onclick = async () => {
+  if (!confirm("Restart the game from the title screen? Anything you haven't saved is lost.")) return;
+  note("Restarting…");
+  try {
+    await during("restart");
+    $("menu").close();
+  } catch (e) {
+    note(e.message, true);
+  }
+};
+$("exit").onclick = async () => {
+  note("Closing…");
+  try {
+    playing.stream.stopped = true; // the server hangs up first; that isn't a lost connection
+    await during("exit");
+    stop();
+  } catch (e) {
+    if (e.status === 410) return stop();
+    playing.stream.stopped = false;
+    note(e.message, true);
+  }
 };
 
-$("keep-mine").onclick = () => {
-  $("conflict").hidden = true;
-  game.sync.overwrite();
-};
-$("keep-theirs").onclick = async () => {
-  if (!confirm("Switch to the other save? This restarts the game and drops the save in this browser.")) return;
-  leaving = true; // nothing may be written after this
-  await clearUnsent(game.rom.id);
-  location.reload();
-};
+showControls();
+refresh();

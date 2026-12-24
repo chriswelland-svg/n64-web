@@ -1,0 +1,19 @@
+# For NVIDIA cards. The server needs the NVIDIA driver and the NVIDIA Container Toolkit.
+services:
+  n64:
+    extends:
+      file: docker-compose.yml
+      service: n64
+    environment:
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: graphics,utility
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, graphics]
+
+volumes:
+  n64-saves:

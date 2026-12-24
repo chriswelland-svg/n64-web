@@ -33,7 +33,6 @@ button:hover, .button:hover, .drop:hover .button { filter: brightness(1.15); }
 button:disabled { opacity: .45; cursor: default; filter: none; }
 .primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
 :focus-visible, .drop:focus-within { outline: 3px solid var(--yellow); outline-offset: 2px; }
-#game:focus-visible, #game:focus { outline: none; }
 input:not([type=file]) {
   font: inherit; color: var(--text); background: #1b1d21; border: 1px solid #5a5f6a;
   border-radius: 6px; padding: .5rem .7rem; min-height: 2.6rem; flex: 1 1 15rem; min-width: 0;
@@ -48,17 +47,25 @@ input:not([type=file]) {
 .drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .drop.over { border-color: var(--yellow); background: var(--panel); }
 .card { background: var(--panel); border-radius: 10px; padding: 1.1rem; margin-top: 1rem; }
-.card h2, .list strong, #play-title { overflow-wrap: anywhere; }
+.list strong, #play-title { overflow-wrap: anywhere; }
 
 .list { list-style: none; margin: 0; padding: 0; }
 .list li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .6rem 0; border-top: 1px solid var(--line); }
 .list li > div { flex: 1 1 12rem; min-width: 0; }
 .list .hint { display: block; }
 
-.keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: .4rem 2rem; margin: 0 0 .75rem; }
-.keys div { display: flex; justify-content: space-between; gap: 1rem; }
-.keys dd { margin: 0; }
-kbd { font: inherit; font-size: .85rem; background: #1b1d21; border: 1px solid var(--line); border-radius: 4px; padding: .1rem .45rem; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1rem; margin-top: .6rem; }
+.choices p { margin: .4rem 0 0; }
+.card h3 { margin: 0; overflow-wrap: anywhere; }
+progress { width: 100%; height: .8rem; margin-top: .8rem; accent-color: var(--blue); }
+.row { align-items: center; }
+#uploading .row { justify-content: space-between; margin: .4rem 0 0; }
+
+.keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: .25rem 2rem; margin: 0 0 .75rem; }
+.keys div { display: flex; align-items: center; gap: .4rem; }
+.keys span { flex: 1; }
+.keys button { min-height: 2rem; padding: .1rem .55rem; min-width: 5rem; font-size: .85rem; background: #1b1d21; border-color: var(--line); }
+.keys button.waiting { border-color: var(--yellow); color: var(--yellow); }
 
 #play { position: fixed; inset: 0; display: flex; flex-direction: column; background: #000; }
 #play header { display: flex; align-items: center; gap: .6rem; padding: .4rem .75rem; background: var(--bg); }
@@ -66,12 +73,42 @@ kbd { font: inherit; font-size: .85rem; background: #1b1d21; border: 1px solid v
 #play-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #status { font-size: .9rem; color: var(--soft); white-space: nowrap; }
 #status.saved { color: var(--green); }
-#status.saving { color: var(--yellow); }
-#status.failed, #status.conflict { color: var(--red); }
-#stage { flex: 1; min-height: 0; position: relative; }
-#game { width: 100%; height: 100%; }
+#status.unsaved { color: var(--red); }
+#stage { flex: 1; min-height: 0; position: relative; outline: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#video { width: 100%; height: 100%; object-fit: contain; display: block; background: #000; }
+#notice { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: 90%; text-align: center; background: rgb(0 0 0 / .75); padding: .8rem 1.2rem; border-radius: 8px; }
+#notice:empty { display: none; }
+#notice button { margin-top: .6rem; }
+
+/* Touch controls: laid out like the controller, thumbs at the bottom corners. */
+#touch { position: absolute; inset: 0; pointer-events: none; font-weight: 700; }
+#touch > * { position: absolute; pointer-events: auto; touch-action: none; display: grid; place-items: center; background: rgb(255 255 255 / .16); border: 2px solid rgb(255 255 255 / .4); color: #fff; }
+#touch .on { background: rgb(255 255 255 / .5); }
+#touch .round { width: 3.6rem; height: 3.6rem; border-radius: 50%; }
+#touch .small { width: 2.8rem; height: 2.8rem; border-radius: 50%; font-size: .85rem; }
+#touch .bar { width: 4.4rem; height: 2.6rem; border-radius: 8px; }
+#touch .a { background: rgb(47 102 221 / .6); right: 1rem; bottom: 1.5rem; }
+#touch .b { background: rgb(47 150 90 / .6); right: 5rem; bottom: 3rem; }
+#touch .cu { right: 3.4rem; bottom: 13.6rem; } #touch .cd { right: 3.4rem; bottom: 8rem; }
+#touch .cl { right: 6.2rem; bottom: 10.8rem; } #touch .cr { right: .6rem; bottom: 10.8rem; }
+#touch .cu, #touch .cd, #touch .cl, #touch .cr { background: rgb(200 155 30 / .55); }
+#touch .start { left: 50%; margin-left: -2.2rem; bottom: 1rem; font-size: .8rem; }
+#touch .l { left: 1rem; bottom: 18.2rem; } #touch .r { right: 1rem; bottom: 18.2rem; } #touch .z { left: 6.4rem; bottom: 18.2rem; }
+#touch .stick { left: 1rem; bottom: 1rem; width: 8.5rem; height: 8.5rem; border-radius: 50%; }
+#touch .stick i { width: 3.6rem; height: 3.6rem; border-radius: 50%; background: rgb(255 255 255 / .45); }
+#touch .dpad { left: 2.6rem; bottom: 10.8rem; width: 6.4rem; height: 6.4rem; border-radius: 1.4rem; font-weight: 400; }
+#touch .dpad::before { content: "✛"; font-size: 3.4rem; line-height: 1; opacity: .6; }
+@media (orientation: portrait) { #stage:has(#touch:not([hidden])) #video { height: auto; aspect-ratio: 4 / 3; } }
+@media (orientation: landscape) and (max-height: 30rem) {
+  #touch .l { bottom: auto; top: .4rem; } #touch .r { bottom: auto; top: .4rem; } #touch .z { bottom: auto; top: .4rem; }
+  #touch .stick { width: 7.5rem; height: 7.5rem; bottom: .6rem; }
+  #touch .dpad { width: 5rem; height: 5rem; bottom: 8.7rem; left: 1.8rem; }
+  #touch .cu { bottom: 11.8rem; } #touch .cd { bottom: 6.8rem; } #touch .cl, #touch .cr { bottom: 9.3rem; }
+  #touch .cl { right: 5.9rem; }
+  #touch .a { bottom: .6rem; } #touch .b { bottom: 2rem; }
+}
 
 dialog { width: min(34rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); overflow: auto; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; }
 dialog::backdrop { background: rgb(0 0 0 / .65); }
 dialog form { margin-top: 1rem; }
-#dialog-note:empty { display: none; }
+#menu-note:empty { display: none; }

@@ -1,72 +1,112 @@
 # N64 in the browser
 
-A web page where you choose an N64 ROM and play it. The emulator runs in your browser; the server
-only hands out the page and keeps save files. It's one 7 MB container with no database.
+A web page for playing N64 ROMs. The server runs the game and streams the picture and sound; the
+browser only sends button presses. So games run equally well on a phone, a TV or an old laptop, and
+you can stop on one device and carry on with another.
 
-- **ROMs stay on your device.** The page opens the file itself. There's no upload for ROMs, and the
-  server refuses anything that isn't a small compressed save.
-- **Saves are kept on the server**, in a Docker volume. Save inside the game as usual and it's copied
-  within a few seconds. There are four save states per game too.
-- **Nothing comes from other sites.** The emulator is part of the image, and the page is blocked from
-  contacting any other server.
+- **ROMs:** keep one on the server, and anyone who opens the page can pick it from any device. Or
+  play it once: it's held in the server's memory while you play and never written to disk.
+- **Saves** are kept on the server. Save inside the game as usual, or use the four save states.
+- **Controls:** keyboard, touch, or up to four gamepads, all of which can be changed on the page.
 
 ## Deploy with Portainer
+
+You need a 64-bit Intel or AMD server, with internet access for the first deployment, which builds
+everything and takes a few minutes.
 
 1. **Stacks > Add stack**, name it `n64`, and choose **Repository**.
 2. Fill in:
    - Repository URL: `https://github.com/chriswelland-svg/n64-web`
    - Repository reference: `refs/heads/main`
-   - Compose path: `docker-compose.yml`
-3. Optional, under **Environment variables**:
+   - Compose path, depending on the server's graphics card:
 
-   | Name | Default | |
-   |---|---|---|
-   | `PORT` | `8064` | Port the page is on |
-   | `MAX_STORAGE_MB` | `1024` | New saves are refused once all saves together take this much space |
+     | Graphics card | Compose path |
+     |---|---|
+     | NVIDIA | `docker-compose.nvidia.yml` |
+     | Intel or AMD, built-in graphics included | `docker-compose.intel-amd.yml` |
+     | None | `docker-compose.yml` |
 
-4. **Deploy the stack**, then open `http://<your server>:8064`.
+3. **Deploy the stack**, then open `http://<your server>:8064`.
 
-The first deployment builds the image, so the server needs internet access and BuildKit (standard
-since Docker 23). Without Portainer: `docker compose up -d --build` in a copy of this repository.
+Two ports are used: **8064** for the page and **8065** (UDP and TCP) for the video. Both must be
+reachable from the devices you play on. Without Portainer:
+`docker compose -f docker-compose.nvidia.yml up -d --build`.
+
+### Use the graphics card
+
+The bottom of the page says what games are drawn on. If it names the processor instead of your card:
+
+- **NVIDIA:** the server needs NVIDIA's driver and the
+  [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
+  Without the toolkit, the stack won't start at all.
+- **Intel and AMD:** `/dev/dri` has to exist on the server. In a virtual machine, the card has to be
+  passed through to it first.
+
+The card draws the games. Compressing the video is done on the processor.
+
+### Settings
+
+All optional, under **Environment variables** in Portainer:
+
+| Name | Default | |
+|---|---|---|
+| `PORT` | `8064` | Port the page is on |
+| `STREAM_PORT` | `8065` | Port for the video, UDP and TCP |
+| `PUBLIC_IP` | | The server's address as players' devices see it. Only needed if the page loads but the video doesn't |
+| `RESOLUTION` | `960x720` | `320x240`, `640x480`, `960x720`, `1280x960` or `1440x1080`. Without a graphics card it's `640x480` |
+| `VIDEO_KBPS` | `8000` | Most video data per player, in kilobits a second. It goes lower by itself on a bad connection |
+| `MAX_GAMES` | `4` | Games running at once, paused ones included |
+| `MAX_ROM_STORAGE_MB` | `8192` | Space for kept ROMs |
+| `MAX_STORAGE_MB` | `1024` | Space for saves |
+
+### Coming from the version that ran in the browser
+
+Use the same stack name and keep the `n64-saves` volume. Saves and save states from that version work
+in this one.
 
 ## Saves
 
-Each browser makes up its own **save code**, shown on the front page. Enter the same code in another
-browser to carry on with the same saves there. You can also type a code of your own, 6 characters or more.
-
-The code is the only thing protecting your saves: there are no accounts or passwords. If the page can
-be reached from the internet, use long codes, and put it behind a reverse proxy with HTTPS. Anyone
-who can open the page can store saves, up to `MAX_STORAGE_MB`.
+Each browser makes up its own **save code**, shown on the front page. Enter the same code on another
+device to use the same saves, and to carry on with a game that's still running. You can also type a
+code of your own, 6 characters or more.
 
 - Saves belong to the ROM's contents, so renaming, zipping or converting the file (.z64, .n64, .v64)
   makes no difference. A different version or region of a game has its own saves.
-- If the server can't be reached, the save stays in the browser and is sent when the connection's
-  back, or the next time you open that ROM there.
-- **Saves > Download** gives you a game's save as a file. To use one, choose **Use a save file…** before
-  you press Play.
-- If you play the same game in two browsers at once, you're asked which save to keep.
-- To back up, copy the `n64-saves` volume. Removing the volume deletes everyone's saves.
+- When you leave without closing a game, it's paused and waits 15 minutes, then it's saved and closed.
+  Progress since the last time you saved is lost at that point, as if you'd switched the console off.
+- To back up, copy the `n64-saves` volume. It also holds the kept ROMs.
 
-## Good to know
+## Who can do what
 
-- Emulating an N64 is demanding. Use a recent computer or phone; some games run slowly or have
-  graphics glitches. The gear icon under the game has settings that can help.
-- The restart button under the game resets it the way the console's reset button does, and now and
-  then a game crashes on it. Press it again, or **Exit** and reopen the ROM. Your saves aren't affected.
-- Some browsers only allow gamepads on HTTPS pages. If yours isn't found, that's the first thing to check.
+There are no accounts. Anyone who can open the page can play and delete the kept ROMs, add new ones,
+and use the server's graphics card. The save code is all that protects a player's saves. That suits a
+home network. Don't put the page on the open internet without something in front that asks for a
+password. That would also share the kept ROMs with strangers.
+
+## If something's wrong
+
+- **The page loads but the game says it can't connect:** port 8065 isn't getting through. Check the
+  server's firewall. If the page is behind a reverse proxy, the video doesn't go through it: open port
+  8065 to the server itself, and set `PUBLIC_IP` if the two have different addresses.
+- **Buttons feel slow:** the menu shows the time to the server and back. Use a cable or 5 GHz wifi, and
+  turn on game mode on a TV.
+- **A gamepad isn't found:** some browsers only allow them on HTTPS pages.
 
 ## Working on it
 
 ```bash
-(cd server && go test ./...)   # saves API
-node --test web/rom.test.mjs   # opening ROMs (Node 22 or newer)
+(cd server && go test ./...)                     # ROM files, saves, the API and connections
+sh test/rom/build.sh                             # makes a small test ROM; needs gcc-mips-linux-gnu
+node test/play.js http://<address>:8064          # plays it in a real browser; needs Playwright
 ```
 
-`server/` is Go with no dependencies. `web/` is plain JavaScript with no build step. The Dockerfile
-downloads the emulator from npm and checks it against fixed checksums.
+- `player/` is a C program that runs one game: it loads the emulator core, draws through EGL, and
+  compresses picture and sound.
+- `server/` is the Go program that starts players, keeps ROMs and saves, and connects browsers over WebRTC.
+- `web/` is the page, in plain JavaScript with no build step.
 
 ## Licences
 
-The image contains [EmulatorJS](https://github.com/EmulatorJS/EmulatorJS) (GPL-3.0) and the
-[Mupen64Plus-Next](https://github.com/EmulatorJS/mupen64plus-libretro-nx) core (GPL-2.0). If you
-pass the image on to others, their terms apply. No games are included; use ROMs of games you own.
+The image contains the [Mupen64Plus-Next](https://github.com/libretro/mupen64plus-libretro-nx) core
+(GPL-2.0). If you pass the image on to others, its terms apply. No games are included; use ROMs of
+games you own.

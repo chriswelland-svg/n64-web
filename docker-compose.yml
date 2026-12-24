@@ -1,3 +1,5 @@
+# Draws games on the processor. With a graphics card, use docker-compose.nvidia.yml or
+# docker-compose.intel-amd.yml instead: both start from this file.
 services:
   n64:
     build: .
@@ -6,15 +8,27 @@ services:
     restart: unless-stopped
     ports:
       - "${PORT:-8064}:8080"
+      # The video. The number must be the same on both sides, because browsers are told to use it.
+      - "${STREAM_PORT:-8065}:${STREAM_PORT:-8065}/udp"
+      - "${STREAM_PORT:-8065}:${STREAM_PORT:-8065}/tcp"
     environment:
-      # Saves stop being accepted once they take up this much space.
+      STREAM_PORT: "${STREAM_PORT:-8065}"
+      PUBLIC_IP: "${PUBLIC_IP:-}"
+      RESOLUTION: "${RESOLUTION:-}"
+      VIDEO_KBPS: "${VIDEO_KBPS:-8000}"
+      MAX_GAMES: "${MAX_GAMES:-4}"
+      MAX_ROM_STORAGE_MB: "${MAX_ROM_STORAGE_MB:-8192}"
       MAX_STORAGE_MB: "${MAX_STORAGE_MB:-1024}"
     volumes:
       - n64-saves:/data
     read_only: true
+    # In memory. Graphics drivers keep prepared shaders here.
+    tmpfs: ["/tmp:size=256m,mode=1777"]
     cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
     security_opt:
       - no-new-privileges:true
+    stop_grace_period: 20s
 
 volumes:
   n64-saves:

@@ -1,18 +1,17 @@
-// Serves the emulator page and keeps save files. ROMs never come here: the browser opens them
-// itself, and nothing below would accept one.
+// Runs N64 games and streams them to browsers. Each game is a separate player process (../player);
+// this program looks after the web page, ROMs, saves and connections.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -24,108 +23,130 @@ func env(name, fallback string) string {
 	return fallback
 }
 
+func number(name string, fallback int) int {
+	n, err := strconv.Atoi(env(name, strconv.Itoa(fallback)))
+	if err != nil || n < 1 {
+		log.Fatalf("%s must be a whole number, 1 or more", name)
+	}
+	return n
+}
+
+// becomeUser gives up root. It starts as root only to see which group owns the graphics card, which
+// differs from one machine to the next, and joins that group on the way down.
+func becomeUser(id int) error {
+	if os.Getuid() != 0 {
+		return nil
+	}
+	groups := []int{}
+	cards, _ := filepath.Glob("/dev/dri/*")
+	for _, card := range cards {
+		if info, err := os.Stat(card); err == nil && !info.IsDir() {
+			if gid := int(info.Sys().(*syscall.Stat_t).Gid); gid != 0 {
+				groups = append(groups, gid)
+			}
+		}
+	}
+	if err := syscall.Setgroups(groups); err != nil {
+		return err
+	}
+	if err := syscall.Setgid(id); err != nil {
+		return err
+	}
+	return syscall.Setuid(id)
+}
+
 func main() {
 	addr := env("ADDR", ":8080")
 
-	// The image has no shell or curl, so the binary is its own health check.
+	// The image has no curl, so the program is its own health check.
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		client := http.Client{Timeout: 3 * time.Second}
-		res, err := client.Get("http://127.0.0.1" + addr[strings.LastIndex(addr, ":"):] + "/healthz")
+		res, err := client.Get("http://127.0.0.1" + addr + "/healthz")
 		if err != nil || res.StatusCode != http.StatusOK {
 			os.Exit(1)
 		}
 		return
 	}
-
-	maxMB, err := strconv.ParseInt(env("MAX_STORAGE_MB", "1024"), 10, 64)
-	if err != nil || maxMB < 1 {
-		log.Fatal("MAX_STORAGE_MB must be a whole number of megabytes, 1 or more")
+	if err := becomeUser(1000); err != nil {
+		log.Fatalf("couldn't switch away from root: %v", err)
 	}
-	store, err := OpenStore(env("DATA_DIR", "/data"), maxMB<<20)
+
+	data := env("DATA_DIR", "/data")
+	store, err := OpenStore(data, int64(number("MAX_STORAGE_MB", 1024))<<20)
 	if err != nil {
-		log.Fatalf("can't use the saves folder: %v", err)
+		log.Fatalf("can't use the data folder: %v", err)
+	}
+	library, err := OpenLibrary(filepath.Join(data, romFolder), int64(number("MAX_ROM_STORAGE_MB", 8192))<<20)
+	if err != nil {
+		log.Fatalf("can't use the ROM folder: %v", err)
+	}
+
+	config := PlayerConfig{Program: env("PLAYER", "/app/player"), Core: env("CORE", "/app/mupen64plus_next_libretro.so"), Kbps: number("VIDEO_KBPS", 8000)}
+	renderer, err := probeGraphics(config)
+	if err != nil {
+		log.Fatalf("can't draw anything: %v", err)
+	}
+	size := "960x720"
+	if onProcessor(renderer) {
+		size = "640x480"
+		log.Print("no graphics card found, so games are drawn on the processor, which is much slower")
+	}
+	if n, _ := fmt.Sscanf(env("RESOLUTION", size), "%dx%d", &config.Width, &config.Height); n != 2 {
+		log.Fatal("RESOLUTION must look like 960x720")
+	}
+
+	port := number("STREAM_PORT", 8065)
+	streams, err := OpenStreams(port, os.Getenv("PUBLIC_IP"), config.Kbps)
+	if err != nil {
+		log.Fatalf("can't open the streaming port: %v", err)
+	}
+	app := &App{
+		store: store, library: library, streams: streams, config: config, renderer: renderer, max: number("MAX_GAMES", 4),
+		uploads: make(chan struct{}, 2), sessions: map[string]*Session{}, starting: map[string]bool{},
 	}
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           newHandler(store, env("WEB_DIR", "/web")),
+		Handler:           newHandler(app, env("WEB_DIR", "/app/web")),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       2 * time.Minute,
+		ReadTimeout:       15 * time.Minute, // a big ROM over a slow line
 		IdleTimeout:       2 * time.Minute,
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		<-ctx.Done()
-		wait, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		app.CloseAll()
+		wait, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		srv.Shutdown(wait)
 	}()
-	log.Printf("listening on %s, saves capped at %d MB", addr, maxMB)
+	log.Printf("listening on %s, streaming on port %d, drawing at %dx%d on: %s", addr, port, config.Width, config.Height, renderer)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
-	<-ctx.Done()
+	<-finished
 }
 
-// The emulator compiles WebAssembly and starts its core from blob: URLs. Everything else is
-// limited to this server, so the page can't send a ROM (or anything else) to another site.
-const csp = "default-src 'self'; " +
-	"script-src 'self' blob: 'unsafe-eval'; " +
-	"worker-src 'self' blob:; " +
-	"connect-src 'self' blob:; " +
-	"img-src 'self' blob: data:; " +
-	"media-src 'self' blob:; " +
-	"style-src 'self' 'unsafe-inline'; " +
+const csp = "default-src 'self'; img-src 'self' data:; media-src 'self' blob: mediastream:; " +
 	"object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
-func newHandler(store *Store, webDir string) http.Handler {
+func newHandler(app *App, webDir string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Write([]byte("ok\n"))
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	app.routes(mux)
+	files := http.FileServer(http.Dir(webDir))
+	mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
 	})
-	store.routes(mux)
-	mux.Handle("GET /", static(webDir))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		mux.ServeHTTP(w, r)
-	})
-}
-
-// static serves the web folder, preferring a ready-made .gz beside a file when there is one.
-func static(dir string) http.Handler {
-	files := http.FileServer(http.Dir(dir))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := path.Clean("/" + r.URL.Path)
-		if strings.HasPrefix(name, "/emulator/") {
-			// The folder name carries the version, so these never change.
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		} else {
-			w.Header().Set("Cache-Control", "no-cache")
-		}
-		file := filepath.Join(dir, filepath.FromSlash(name))
-		if info, err := os.Stat(file + ".gz"); err == nil && !info.IsDir() {
-			w.Header().Add("Vary", "Accept-Encoding")
-			if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-				switch path.Ext(name) {
-				case ".js":
-					w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-				case ".css":
-					w.Header().Set("Content-Type", "text/css; charset=utf-8")
-				}
-				w.Header().Set("Content-Encoding", "gzip")
-				http.ServeFile(w, r, file+".gz")
-				return
-			}
-		}
-		if info, err := os.Stat(file); err != nil || (info.IsDir() && name != "/") {
-			w.Header().Set("Cache-Control", "no-store")
-			http.NotFound(w, r)
-			return
-		}
-		files.ServeHTTP(w, r)
 	})
 }

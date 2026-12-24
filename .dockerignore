@@ -1,5 +1,5 @@
 *
+!player/player.c
 !server
 !web
 server/*_test.go
-web/*.test.mjs

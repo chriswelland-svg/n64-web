@@ -1,0 +1,11 @@
+# For Intel and AMD cards, built-in graphics included.
+services:
+  n64:
+    extends:
+      file: docker-compose.yml
+      service: n64
+    devices:
+      - /dev/dri:/dev/dri
+
+volumes:
+  n64-saves:
