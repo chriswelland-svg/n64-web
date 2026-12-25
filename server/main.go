@@ -16,6 +16,10 @@ import (
 	"time"
 )
 
+// version is shown on the page, so it's clear whether an update arrived. The image in
+// docker-compose.yml is tagged with it too: a new tag makes sure the update is really built.
+const version = "3"
+
 func env(name, fallback string) string {
 	if v := os.Getenv(name); v != "" {
 		return v
@@ -82,14 +86,17 @@ func main() {
 	}
 
 	config := PlayerConfig{Program: env("PLAYER", "/app/player"), Core: env("CORE", "/app/mupen64plus_next_libretro.so"), Kbps: number("VIDEO_KBPS", 8000)}
-	renderer, err := probeGraphics(config)
+	renderer, cards, err := probeGraphics(config)
 	if err != nil {
 		log.Fatalf("can't draw anything: %v", err)
+	}
+	for _, card := range cards {
+		log.Printf("graphics: %s", card)
 	}
 	size := "960x720"
 	if onProcessor(renderer) {
 		size = "640x480"
-		log.Print("no graphics card found, so games are drawn on the processor, which is much slower")
+		log.Print("no graphics card in use, so games are drawn on the processor, which is much slower")
 	}
 	if n, _ := fmt.Sscanf(env("RESOLUTION", size), "%dx%d", &config.Width, &config.Height); n != 2 {
 		log.Fatal("RESOLUTION must look like 960x720")
@@ -101,7 +108,7 @@ func main() {
 		log.Fatalf("can't open the streaming port: %v", err)
 	}
 	app := &App{
-		store: store, library: library, streams: streams, config: config, renderer: renderer, max: number("MAX_GAMES", 4),
+		store: store, library: library, streams: streams, config: config, renderer: renderer, cards: cards, max: number("MAX_GAMES", 4),
 		uploads: make(chan struct{}, 2), sessions: map[string]*Session{}, starting: map[string]bool{},
 	}
 
@@ -123,7 +130,7 @@ func main() {
 		defer cancel()
 		srv.Shutdown(wait)
 	}()
-	log.Printf("listening on %s, streaming on port %d, drawing at %dx%d on: %s", addr, port, config.Width, config.Height, renderer)
+	log.Printf("version %s, listening on %s, streaming on port %d, drawing at %dx%d on: %s", version, addr, port, config.Width, config.Height, renderer)
 	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

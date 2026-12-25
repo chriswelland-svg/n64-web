@@ -13,6 +13,7 @@
 #include <GL/glext.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libyuv.h>
 #include <opus/opus.h>
 #include <pthread.h>
@@ -162,7 +163,7 @@ static struct command *pop(bool wait) {
 static struct retro_hw_render_callback hw;
 static unsigned width, height;
 static GLuint framebuffer;
-static char renderer[200];
+static char renderer[200], found_cards[1500]; // the second is a line for each card, for people to read
 
 #define GL_FUNCTIONS(X) \
   X(PFNGLGENFRAMEBUFFERSPROC, glGenFramebuffers) \
@@ -178,10 +179,15 @@ static char renderer[200];
 GL_FUNCTIONS(X)
 #undef X
 
+static EGLint open_error;
+
 static bool open_device(EGLDeviceEXT device) {
   PFNEGLGETPLATFORMDISPLAYEXTPROC get_display = (void *)eglGetProcAddress("eglGetPlatformDisplayEXT");
   EGLDisplay display = get_display ? get_display(EGL_PLATFORM_DEVICE_EXT, device, NULL) : EGL_NO_DISPLAY;
-  if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL)) return false;
+  if (display == EGL_NO_DISPLAY || !eglInitialize(display, NULL, NULL)) {
+    open_error = eglGetError();
+    return false;
+  }
   EGLConfig config;
   EGLint found = 0;
   const EGLint want[] = {EGL_SURFACE_TYPE, 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE};
@@ -193,6 +199,7 @@ static bool open_device(EGLDeviceEXT device) {
     EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, wants_core ? core : any);
     if (context != EGL_NO_CONTEXT && eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context)) return true;
   }
+  open_error = eglGetError();
   eglTerminate(display);
   return false;
 }
@@ -200,7 +207,7 @@ static bool open_device(EGLDeviceEXT device) {
 struct card {
   EGLDeviceEXT device;
   const char *maker; // amd, nvidia, intel, software or unknown
-  char node[64];     // such as /dev/dri/card1
+  char node[64];     // such as /dev/dri/renderD129
   int rank;          // lowest is tried first
 };
 
@@ -208,7 +215,10 @@ static void describe_card(struct card *card, const char *wanted) {
   PFNEGLQUERYDEVICESTRINGEXTPROC describe = (void *)eglGetProcAddress("eglQueryDeviceStringEXT");
   const char *about = describe(card->device, EGL_EXTENSIONS);
   if (!about) about = "";
-  const char *node = strstr(about, "EGL_EXT_device_drm") ? describe(card->device, EGL_DRM_DEVICE_FILE_EXT) : NULL;
+  // The render node, because it may be the only one the container was given.
+  const char *node = NULL;
+  if (strstr(about, "EGL_EXT_device_drm_render_node")) node = describe(card->device, EGL_DRM_RENDER_NODE_FILE_EXT);
+  if ((!node || !*node) && strstr(about, "EGL_EXT_device_drm")) node = describe(card->device, EGL_DRM_DEVICE_FILE_EXT);
   snprintf(card->node, sizeof card->node, "%s", node ? node : "");
   card->maker = "unknown";
   if (strstr(about, "EGL_MESA_device_software")) {
@@ -232,7 +242,19 @@ static void describe_card(struct card *card, const char *wanted) {
   if (!strcmp(wanted, card->maker) || (*card->node && !strcmp(wanted, card->node)) || (software && !strcmp(wanted, "off"))) card->rank = -1;
 }
 
-static void open_graphics(bool explain) {
+static const char *why_not(const struct card *card) {
+  static char text[120];
+  int file = *card->node ? open(card->node, O_RDWR | O_CLOEXEC) : -1;
+  if (*card->node && file < 0) {
+    snprintf(text, sizeof text, "couldn't be opened: %s", strerror(errno));
+  } else {
+    snprintf(text, sizeof text, "its driver didn't start (EGL error 0x%x)", open_error);
+  }
+  if (file >= 0) close(file);
+  return text;
+}
+
+static void open_graphics(void) {
   PFNEGLQUERYDEVICESEXTPROC query = (void *)eglGetProcAddress("eglQueryDevicesEXT");
   PFNEGLQUERYDEVICESTRINGEXTPROC describe = (void *)eglGetProcAddress("eglQueryDeviceStringEXT");
   EGLDeviceEXT devices[16];
@@ -249,8 +271,12 @@ static void open_graphics(bool explain) {
     for (int i = 0; i < count; i++) {
       if (cards[i].rank != rank) continue;
       const char *result = "not needed";
-      if (!opened) result = (opened = open_device(cards[i].device)) ? "using this one" : "couldn't be opened";
-      if (explain) fprintf(stderr, "graphics: %s %s: %s\n", cards[i].maker, cards[i].node, result);
+      if (!opened) {
+        opened = open_device(cards[i].device);
+        result = opened ? "in use" : why_not(&cards[i]);
+      }
+      size_t used = strlen(found_cards);
+      snprintf(found_cards + used, sizeof found_cards - used, "\n%s%s%s: %s", cards[i].maker, *cards[i].node ? " " : "", cards[i].node, result);
     }
   }
   if (!opened) fail("The graphics card couldn't be opened, and neither could the software fallback.");
@@ -551,8 +577,8 @@ int main(int argc, char **argv) {
   if (probe) { // say what games would be drawn on
     width = height = 64;
     hw.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
-    open_graphics(true);
-    send_parts('I', renderer, strlen(renderer), "", 0);
+    open_graphics();
+    send_parts('I', renderer, strlen(renderer), found_cards, strlen(found_cards));
     return 0;
   }
   width = atoi(argv[2]);
@@ -594,7 +620,7 @@ int main(int argc, char **argv) {
   save_seen = malloc(save_size);
   memcpy(save_seen, save_memory, save_size);
 
-  open_graphics(false);
+  open_graphics();
   struct retro_system_av_info av = {0};
   core_retro_get_system_av_info(&av);
   if (av.geometry.max_width != width || av.geometry.max_height != height) fail("%ux%u isn't a picture size the emulator has.", width, height);

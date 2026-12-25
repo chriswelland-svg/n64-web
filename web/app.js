@@ -46,6 +46,8 @@ async function refresh() {
   $("renderer").textContent = home.software
     ? "This server is drawing games on its processor. If it has a graphics card, see “Use the graphics card” in the README."
     : `Games are drawn on this server's ${home.renderer}.`;
+  $("renderer").textContent += ` Version ${home.version}.`;
+  $("cards").replaceChildren(...home.cards.map((card) => element("li", { textContent: card })));
 
   $("running").hidden = !home.running.length;
   $("running-list").replaceChildren(...home.running.map((g) =>

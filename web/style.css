@@ -24,6 +24,8 @@ a { color: inherit; }
 .hint { color: var(--soft); font-size: .9rem; }
 .problem { color: var(--red); }
 footer { margin-top: 3rem; }
+footer details { margin-bottom: .75rem; }
+summary { cursor: pointer; }
 
 button, .button {
   display: inline-block; font: inherit; color: var(--text); background: #3c4048; cursor: pointer;

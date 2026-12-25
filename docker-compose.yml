@@ -3,7 +3,7 @@
 services:
   n64:
     build: .
-    image: n64-web:latest
+    image: n64-web:3 # the version in server/main.go
     pull_policy: build
     restart: unless-stopped
     ports:

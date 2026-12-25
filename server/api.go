@@ -19,6 +19,7 @@ type App struct {
 	streams  *Streams
 	config   PlayerConfig
 	renderer string
+	cards    []string
 	max      int // games running at once
 
 	uploads  chan struct{} // limits how many ROMs are in memory while arriving
@@ -104,7 +105,7 @@ func (a *App) home(w http.ResponseWriter, r *http.Request, who string) error {
 		}
 	}
 	a.mu.Unlock()
-	return reply(w, map[string]any{"roms": roms, "saves": saves, "running": games, "renderer": a.renderer, "software": onProcessor(a.renderer)})
+	return reply(w, map[string]any{"roms": roms, "saves": saves, "running": games, "renderer": a.renderer, "cards": a.cards, "software": onProcessor(a.renderer), "version": version})
 }
 
 // upload takes a ROM file. With keep=1 it goes into the library; without, it waits in memory for the

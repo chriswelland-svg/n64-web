@@ -5,7 +5,9 @@ services:
       file: docker-compose.yml
       service: n64
     devices:
-      - /dev/dri:/dev/dri
+      # Every card, unless RENDER_DEVICE names one, such as /dev/dri/renderD129. Then the container
+      # gets that one alone and can't use another by mistake.
+      - "${RENDER_DEVICE:-/dev/dri}:${RENDER_DEVICE:-/dev/dri}"
 
 volumes:
   n64-saves:

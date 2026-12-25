@@ -48,20 +48,20 @@ func playerEnv() []string {
 	return env
 }
 
-// probeGraphics asks what the games will be drawn on.
-func probeGraphics(c PlayerConfig) (string, error) {
+// probeGraphics asks what the games will be drawn on, and what became of each graphics card.
+func probeGraphics(c PlayerConfig) (renderer string, cards []string, err error) {
 	cmd := exec.Command(c.Program, "probe")
 	cmd.Env = playerEnv()
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if len(out) < 5 {
-		return "", errors.Join(errors.New("the player didn't start"), err)
+		return "", nil, errors.Join(errors.New("the player didn't start"), err)
 	}
-	if text := string(out[5:]); out[0] == 'I' {
-		return text, nil
-	} else {
-		return "", errors.New(text)
+	lines := strings.Split(string(out[5:]), "\n")
+	if out[0] != 'I' {
+		return "", nil, errors.New(lines[0])
 	}
+	return lines[0], lines[1:], nil
 }
 
 func StartPlayer(c PlayerConfig, rom, save []byte, events PlayerEvents) (*Player, error) {

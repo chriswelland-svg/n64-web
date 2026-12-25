@@ -42,8 +42,19 @@ The bottom of the page says what games are drawn on. If it names the processor i
 - **Intel and AMD:** `/dev/dri` has to exist on the server. In a virtual machine, the card has to be
   passed through to it first.
 
-With more than one card, a separate card is used before Intel graphics built into the processor. To
-choose yourself, set `GPU` (below). The container's log lists every card it found when it started.
+Under that line, **Graphics cards the server found** lists each one and what became of it.
+
+With more than one card, a separate card is used before Intel graphics built into the processor. The
+surest way to use an AMD card beside Intel graphics is to pass in that card alone. Find it on the
+server, where `0x1002` is AMD, `0x8086` Intel and `0x10de` NVIDIA:
+
+```bash
+for d in /sys/class/drm/renderD*; do echo "/dev/dri/${d##*/} $(cat $d/device/vendor)"; done
+```
+
+Then set `RENDER_DEVICE` to that device, such as `/dev/dri/renderD129`. The number can change after a
+reboot or a hardware change. If the AMD card isn't in the list on TrueNAS, it's probably reserved for
+virtual machines: remove it from **System > Advanced Settings > Isolated GPU Devices** and reboot.
 
 The card draws the games. Compressing the video is done on the processor.
 
@@ -56,7 +67,8 @@ All optional, under **Environment variables** in Portainer:
 | `PORT` | `8064` | Port the page is on |
 | `STREAM_PORT` | `8065` | Port for the video, UDP and TCP |
 | `PUBLIC_IP` | | The server's address as players' devices see it. Only needed if the page loads but the video doesn't |
-| `GPU` | | Which card to use: `amd`, `nvidia`, `intel`, a device such as `/dev/dri/card1`, or `off` for the processor |
+| `RENDER_DEVICE` | all | With `docker-compose.intel-amd.yml`: the one card to pass in, such as `/dev/dri/renderD129` |
+| `GPU` | | Which of the cards passed in to use: `amd`, `nvidia`, `intel`, a device, or `off` for the processor |
 | `RESOLUTION` | `960x720` | `320x240`, `640x480`, `960x720`, `1280x960` or `1440x1080`. Without a graphics card it's `640x480` |
 | `VIDEO_KBPS` | `8000` | Most video data per player, in kilobits a second. It goes lower by itself on a bad connection |
 | `MAX_GAMES` | `4` | Games running at once, paused ones included |
